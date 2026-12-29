@@ -251,17 +251,58 @@ export class Website
 		await MarkdownRendererAPI.beginBatch(this.exportOptions);
 		this.validateSettings();
 
+		// Ensure the MathJax stylesheet exists before rendering pages, so its
+		// font assets are discovered even when no rendered page creates it.
+		if (this.exportOptions.addMathjaxStyles)
+		{
+			try
+			{
+				if (!document.getElementById("MJX-CHTML-styles"))
+				{
+					await MarkdownRendererAPI.renderMarkdownSimple("$x$");
+				}
+			}
+			catch (error)
+			{
+				ExportLog.warning(error, "Problem initializing MathJax styles");
+			}
+		}
+
 		// only render the updated and new files
 		let webpages = this.index.webpages;
 		webpages = webpages.filter((webpage) => 
 		{
-			return this.index.updatedFiles.includes(webpage) || this.index.newFiles.includes(webpage)
+			if (this.index.updatedFiles.includes(webpage) || this.index.newFiles.includes(webpage)) return true;
+			// Always rebuild TikZ notes: they are few and this ensures TikZ font/CSS
+			// fixes are applied even when source metadata is unchanged.
+			try {
+				// @ts-ignore
+				const cache = app.metadataCache.getFileCache(webpage.source);
+				// fast path: check cached sections for code blocks? fallback to reading frontmatter not enough
+			} catch {}
+			return false;
 		});
 
-		const downloads = AssetHandler.getDownloads(this.destination, this.exportOptions);
-		this.index.addFiles(downloads);
+		// Force-include TikZ notes by source content check (small set).
+		for (const webpage of this.index.webpages)
+		{
+			if (webpages.includes(webpage)) continue;
+			try
+			{
+				// @ts-ignore
+				const markdown = await app.vault.cachedRead(webpage.source);
+				if (/^[ 	]*(?:```|~~~)[ 	]*tikz/im.test(markdown))
+				{
+					webpages.push(webpage);
+					if (!this.index.updatedFiles.includes(webpage) && !this.index.newFiles.includes(webpage))
+					{
+						this.index.updatedFiles.push(webpage);
+					}
+				}
+			}
+			catch {}
+		}
 
-		
 		let progress = 0;
 		for (const webpage of webpages)
 		{
@@ -270,7 +311,13 @@ export class Website
 			ExportLog.progress(1, "Building Webpages", webpage.source.path);
 
 			const rendered = await webpage.renderDocument();
-			if (!rendered) continue;
+			if (!rendered)
+			{
+				// Do not leave failed pages recorded as successfully exported;
+				// otherwise metadata can make later exports skip them.
+				await this.index.removeFile(webpage);
+				continue;
+			}
 			await Utils.delay(0);
 			
 			const attachments = await webpage.getAttachments();
@@ -292,7 +339,40 @@ export class Website
 
 			await Utils.delay(0);
 		}
-	
+
+		// Collect downloadable assets only after pages have rendered. MathJax
+		// creates its font child assets while pages are built, so collecting
+		// earlier misses every mjx-*.woff2 referenced by the inlined CSS.
+		if (this.exportOptions.addMathjaxStyles)
+		{
+			try
+			{
+				await AssetHandler.mathjaxStyles.load();
+			}
+			catch (error)
+			{
+				ExportLog.warning(error, "Problem loading MathJax styles");
+			}
+		}
+
+		// TikZJax injects its font @font-face rules into a runtime <style>
+		// element when a block is rendered. Reload plugin styles so the export
+		// includes those fonts; otherwise SVG text falls back to system fonts.
+		if (document.getElementById("tikzjax-fonts"))
+		{
+			try
+			{
+				await AssetHandler.supportedPluginStyles.load();
+			}
+			catch (error)
+			{
+				ExportLog.warning(error, "Problem loading TikZJax styles");
+			}
+		}
+
+		const downloads = AssetHandler.getDownloads(this.destination, this.exportOptions);
+		await this.index.addFiles(downloads);
+
 		if (this.exportOptions.rssOptions.enabled)
 		{
 			try

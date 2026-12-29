@@ -18,10 +18,9 @@ export class HTMLExporter
 			return await modal.open();
 		}
 		
-		const files = Settings.exportOptions.filesToExport[0];
 		const path = overrideExportPath ?? new Path(Settings.exportOptions.exportPath);
 
-		if ((files.length == 0 && overrideFiles == undefined) || !path.exists || !path.isAbsolute || !path.isDirectory)
+		if (!path.exists || !path.isAbsolute || !path.isDirectory)
 		{
 			new Notice("Please set the export path and files to export in the settings first.", 5000);
 			const modal = new ExportModal();
@@ -106,6 +105,7 @@ export class HTMLExporter
 		}
 		catch (e)
 		{
+			website = undefined;
 			new Notice("❌ Export Failed: " + e, 5000);
 			ExportLog.error(e, "Export Failed", true);
 		}

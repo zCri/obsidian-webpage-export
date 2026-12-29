@@ -187,6 +187,14 @@ export namespace _MarkdownRendererInternal {
 		const view = renderLeaf.view;
 		const viewType = view.getViewType();
 
+		// Obsidian 1.16+ can open the leaf in source mode. The preview renderer
+		// only renders when its DOM is displayed, so switch to preview mode
+		// before asking it to render.
+		if (viewType === "markdown" && (view as MarkdownView).getMode() !== "preview") {
+			await Utils.changeViewMode(view as MarkdownView, "preview");
+			await Utils.delay(25);
+		}
+
 		switch (viewType) {
 			case "markdown":
 				// @ts-ignore
@@ -255,6 +263,8 @@ export namespace _MarkdownRendererInternal {
 		preview.load();
 		// @ts-ignore
 		const renderer = preview.renderer;
+		// @ts-ignore
+		const originalContainerEl = preview.containerEl;
 
 		try {
 			await renderer.unfoldAllHeadings();
@@ -278,8 +288,13 @@ export namespace _MarkdownRendererInternal {
 
 		if (!newMarkdownEl || !newSizerEl) return failRender(preview.file, "Please specify a container element, or enable keepViewContainer!");
 
-		preview.containerEl = newSizerEl;
+		// Mark the section tree as an export container while Obsidian runs
+		// post-processors. TikZJax treats blocks inside .print as eager export
+		// blocks instead of viewport-gated lazy blocks.
+		newMarkdownEl.classList.add("print");
 
+		preview.containerEl = newSizerEl;
+		try {
 		// @ts-ignore
 		const promises: Promise<any>[] = [];
 		const foldedCallouts: HTMLElement[] = [];
@@ -366,6 +381,8 @@ export namespace _MarkdownRendererInternal {
 
 		// @ts-ignore
 		await Promise.all(promises);
+		// All asynchronous block processors (including TikZJax) have settled.
+		newMarkdownEl.classList.remove("print");
 
 		// refold callouts
 		for (const callout of foldedCallouts) {
@@ -405,6 +422,12 @@ export namespace _MarkdownRendererInternal {
 		}
 
 		return newMarkdownEl;
+		}
+		finally {
+			newMarkdownEl.classList.remove("print");
+			// @ts-ignore
+			preview.containerEl = originalContainerEl;
+		}
 	}
 
 	export async function renderMarkdownView(preview: MarkdownPreviewView, options: MarkdownRendererOptions): Promise<HTMLElement | undefined> {
@@ -413,8 +436,24 @@ export namespace _MarkdownRendererInternal {
 			// @ts-ignore
 			preview.show();
 
-		if (!preview.rerender || options.useFallbackRenderer) {
-			console.log(`Rendering ${preview.file.name} using fallback method`);
+		let useFallback = !preview.rerender || options.useFallbackRenderer;
+		if (!useFallback && preview.file) {
+			try {
+				const markdown = await app.vault.cachedRead(preview.file);
+				// TikZJax blocks return promises that only settle after the engine
+				// compiles each diagram. The progressive preview renderer keeps
+				// off-screen sections detached and waits for all of them before
+				// calling onRendered, so multi-diagram notes exceed the normal
+				// render wait. Render these notes with the section-by-section
+				// fallback, which explicitly awaits every post-processor promise.
+				useFallback = /^[ \t]*(?:```|~~~)[ \t]*tikz\b/im.test(markdown);
+			}
+			catch (e) {
+				console.log("Failed to read markdown for fallback detection:", e);
+			}
+		}
+		if (useFallback) {
+			console.log(`Rendering ${preview.file?.name ?? "markdown"} using fallback method`);
 			return renderMarkdownViewFallback(preview, options);
 		}
 
@@ -1225,11 +1264,28 @@ export namespace _MarkdownRendererInternal {
 			batchDocument.write("<body></body>");
 		}
 
+		// Wait for the workspace layout to be restored before creating the
+		// export leaf. Otherwise the layout restoration can detach the leaf,
+		// leaving it connected to no window and unable to render.
+		if (!app.workspace.layoutReady) {
+			const layoutReady = await waitUntil(() => app.workspace.layoutReady === true || cancelled, 60000, 50);
+			if (!layoutReady || cancelled) {
+				batchStarted = false;
+				return;
+			}
+		}
+
 		renderLeaf = TabManager.openNewTab("tab", "horizontal", true);
 		markdownView = new MarkdownView(renderLeaf);
 
-		// @ts-ignore
-		const parentFound = await waitUntil(() => (renderLeaf && renderLeaf.parent) || checkCancelled(), 2000, 1);
+		const parentFound = await waitUntil(
+			() => {
+				const leaf = renderLeaf as any;
+				return (leaf && leaf.parent && leaf.view && leaf.view.containerEl?.isConnected) || checkCancelled();
+			},
+			5000,
+			10
+		);
 		if (!parentFound) {
 			try {
 				renderLeaf.detach();

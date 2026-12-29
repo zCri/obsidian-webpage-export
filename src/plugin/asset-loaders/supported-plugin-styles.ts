@@ -19,9 +19,20 @@ export class SupportedPluginStyles extends AssetLoader {
 			// @ts-ignore
 			const styleID = stylesheets[i].ownerNode?.id;
 
+			const isTikzjaxStyle = typeof styleID === "string" && styleID.toLowerCase().includes("tikzjax");
+			let isTikzjaxFontSheet = false;
+			if (!isTikzjaxStyle && !pluginIds.ids.contains(styleID) && !Settings.exportOptions.includeStyleCssIds.contains(styleID))
+			{
+				try
+				{
+					const probe = this.getStylesheetContent(stylesheets[i]);
+					isTikzjaxFontSheet = probe.includes("font-family:cmmi10") && probe.includes("@font-face");
+				}
+				catch { }
+			}
 			if
 				(
-				pluginIds.ids.contains(styleID) || Settings.exportOptions.includeStyleCssIds.contains(styleID)
+				isTikzjaxStyle || isTikzjaxFontSheet || pluginIds.ids.contains(styleID) || Settings.exportOptions.includeStyleCssIds.contains(styleID)
 			) {
 				ExportLog.log("Including stylesheet: " + styleID);
 				const style = stylesheets[i].cssRules;

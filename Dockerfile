@@ -1,74 +1,84 @@
-FROM node:20-alpine AS plugin
+FROM node:20-bookworm-slim AS plugin
 
-# copy the assets and source code
+# Build the plugin from this fork.
 WORKDIR /app
 
-# copy and install dependencies
 COPY package*.json /app/
-RUN npm install
+RUN npm ci --no-audit --no-fund
 
-# copy and build the app
 COPY esbuild.config.mjs tsconfig*.json /app/
 COPY src /app/src
+COPY manifest.json styles.css /app/
 RUN npm run build
 
-# copy the rest
-COPY manifest.json styles.css /app/
 
-FROM rust:1.89.0 AS injector
+FROM debian:bookworm-slim AS run
 
-RUN cargo install electron-injector --version=1.0.2
-
-FROM debian:trixie AS run
-
-# Set image parameters
 ARG DEBIAN_FRONTEND=noninteractive
-VOLUME [ "/vault", "/output", "/config.json" ]
-ENV TZ=Etc/UTC
+ARG OBSIDIAN_VERSION=1.16.2
+ARG TARGETARCH
 
-# Required packages
-RUN apt update \
-  && apt install -y \
+ENV TZ=Etc/UTC
+ENV OBSIDIAN_EXPORT_PATH=/output
+
+VOLUME [ "/vault", "/output" ]
+
+# Runtime dependencies for Obsidian/Electron, Xvfb, and the CLI installer.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
     curl \
+    ca-certificates \
     xvfb \
+    xauth \
+    xdg-utils \
     libasound2 \
-    # From `dpkg -I obsidian.deb`
+    libatk1.0-0 \
+    libatk-bridge2.0-0 \
+    libcairo2 \
+    libcups2 \
+    libdrm2 \
+    libfontconfig1 \
+    libgbm1 \
     libgtk-3-0 \
+    libice6 \
     libnotify4 \
+    libnspr4 \
     libnss3 \
+    libpango-1.0-0 \
+    libsecret-1-0 \
+    libsm6 \
+    libuuid1 \
+    libx11-6 \
+    libxcomposite1 \
+    libxdamage1 \
+    libxext6 \
+    libxfixes3 \
+    libxi6 \
+    libxkbcommon0 \
+    libxrandr2 \
     libxss1 \
     libxtst6 \
-    xdg-utils \
     libatspi2.0-0 \
-    libuuid1 \
-    libsecret-1-0 \
-  && apt clean
+    fonts-liberation \
+  && rm -rf /var/lib/apt/lists/*
 
-# Set up the vault
-RUN mkdir -p /root/.config/obsidian \
-  && mkdir /output \
-  && echo '{"vaults":{"94349b4f2b2e057a":{"path":"/vault","ts":1715257568671,"open":true}}}' > /root/.config/obsidian/obsidian.json
+# Install the official Obsidian desktop build, including the official CLI binary.
+RUN set -eux; \
+  mkdir -p /opt/obsidian /root/.config/obsidian /output; \
+  case "${TARGETARCH}" in \
+    amd64) asset="obsidian-${OBSIDIAN_VERSION}.tar.gz" ;; \
+    arm64) asset="obsidian-${OBSIDIAN_VERSION}-arm64.tar.gz" ;; \
+    *) echo "Unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+  esac; \
+  curl -fsSL "https://github.com/obsidianmd/obsidian-releases/releases/download/v${OBSIDIAN_VERSION}/${asset}" \
+    | tar -xz -C /opt/obsidian --strip-components=1; \
+  test -x /opt/obsidian/obsidian; \
+  test -x /opt/obsidian/obsidian-cli; \
+  ln -sf /opt/obsidian/obsidian-cli /usr/local/bin/obsidian
 
-# Install patcher
-COPY --from=injector \
-  /usr/local/cargo/bin/electron-injector \
-  /usr/local/bin/
-
-# And obsidian itself (late to leverage caching)
-ARG OBSIDIAN_VERSION=1.9.12
-ARG TARGETARCH
-RUN mkdir -p /opt/obsidian \
-  && curl -L "https://github.com/obsidianmd/obsidian-releases/releases/download/v${OBSIDIAN_VERSION}/obsidian-${OBSIDIAN_VERSION}$([ "${TARGETARCH}" = "arm64" ] && echo "-arm64" || echo "").tar.gz" \
-  | tar xzf - -C /opt/obsidian --strip-components=1
-
-# Copy the inject scripts
-COPY docker/* /
-
-# Copy build output
-COPY --from=plugin \
-  /app/main.js \
-  /app/styles.css \
-  /app/manifest.json \
-  /plugin/
+# Copy the plugin build output and the runtime script.
+COPY --from=plugin /app/main.js /app/styles.css /app/manifest.json /plugin/
+COPY docker/run.sh /run.sh
+RUN chmod +x /run.sh
 
 CMD ["/run.sh"]

@@ -1,12 +1,11 @@
 {
 	"version": 1,
-	"ids": 
-	[
+	"ids": [
 		"ADMONITIONS_CUSTOM_STYLE_SHEET",
-		"css-settings-manager"
+		"css-settings-manager",
+		"tikzjax-fonts"
 	],
-	"ignoreIds": 
-	[
+	"ignoreIds": [
 		"minimal-theme",
 		"MJX-CHTML-styles"
 	]

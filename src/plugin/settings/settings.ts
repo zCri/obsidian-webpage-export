@@ -109,7 +109,7 @@ export class Settings
 		const files: string[] = [];
 
 		const allFilePaths = app.vault.getFiles().map(f => f.path);
-		if (!paths || paths.length == 0) return allFilePaths;
+		if (!paths || paths.length == 0 || paths.includes("all")) return allFilePaths;
 
 		for (const path of paths)
 		{

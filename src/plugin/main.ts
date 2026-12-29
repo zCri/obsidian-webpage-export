@@ -35,12 +35,38 @@ export default class HTMLExportPlugin extends Plugin {
 	public dv = DataviewRenderer;
 	public Website = Website;
 
+	public lastExport: Promise<void> | undefined;
+	public lastExportError: unknown = null;
+
 	public async exportDocker() {
 		await HTMLExporter.export(true, undefined, new Path("/output"));
 	}
 
-	public async exportVault(path: string) {
-		await HTMLExporter.exportVault(new Path(path), true, false);
+	public async exportVault(path: string, clearDirectory: boolean = Settings.deleteOldFiles) {
+		const website = await HTMLExporter.exportVault(new Path(path), true, clearDirectory);
+		if (!website) throw new Error("Failed to export vault to " + path);
+		return website;
+	}
+
+	public startVaultExport(path: string): Promise<void> {
+		this.lastExportError = null;
+		const run = (async () => {
+			try {
+				await this.exportVault(path);
+			} catch (e) {
+				this.lastExportError = e;
+				console.error("Webpage HTML Export failed:", e);
+			}
+		})();
+		this.lastExport = run;
+		return run;
+	}
+
+	public async waitForExport(): Promise<string> {
+		if (!this.lastExport) throw new Error("No vault export has been started");
+		await this.lastExport;
+		if (this.lastExportError) throw this.lastExportError;
+		return "Export complete";
 	}
 
 	async onload() {
@@ -68,6 +94,15 @@ export default class HTMLExportPlugin extends Plugin {
 			id: "export-html-vault",
 			name: "Export using previous settings",
 			callback: () => {
+				const envPath = typeof process !== "undefined" && process.env
+					? process.env.OBSIDIAN_EXPORT_PATH
+					: undefined;
+
+				if (envPath) {
+					this.startVaultExport(envPath);
+					return;
+				}
+
 				HTMLExporter.export(true);
 			},
 		});
@@ -134,6 +169,43 @@ export default class HTMLExportPlugin extends Plugin {
 				});
 			})
 		);
+
+		// Native Obsidian CLI handler (Obsidian 1.12+). This awaits the export
+		// and returns errors to the CLI caller, unlike the command palette
+		// command which fires asynchronously.
+		const cliPlugin = this as unknown as {
+			registerCliHandler?: (
+				command: string,
+				description: string,
+				flags: Record<string, { value?: string; description?: string; required?: boolean }> | null,
+				handler: (params: Record<string, string>) => Promise<string> | string
+			) => void;
+		};
+
+		if (typeof cliPlugin.registerCliHandler === "function") {
+			cliPlugin.registerCliHandler(
+				"webpage-html-export:export",
+				"Export the entire vault to a directory",
+				{
+					path: {
+						value: "<path>",
+						description: "Absolute output directory",
+						required: true
+					}
+				},
+				async (params) => {
+					const target = params.path;
+					if (!target) throw new Error("Missing required parameter: path");
+					const destination = new Path(target);
+					if (!destination.exists || !destination.isAbsolute || !destination.isDirectory) {
+						throw new Error("Export path must be an existing absolute directory: " + target);
+					}
+					const website = await HTMLExporter.exportVault(destination, true, Settings.deleteOldFiles);
+					if (!website) throw new Error("Export failed");
+					return "Exported vault to " + target;
+				}
+			);
+		}
 	}
 
 	async checkForUpdates(): Promise<{

@@ -260,9 +260,10 @@ export class Index
 		let updatedFile = false;
 		let newFile = false;
 		const key = file.targetPath.path;
+		this.deletedFiles.remove(key);
 		if(!this.hadFile(key))
 		{
-			this.newFiles.push(file);
+			if (!this.newFiles.includes(file)) this.newFiles.push(file);
 			newFile = true;
 		}
 		else
@@ -270,14 +271,13 @@ export class Index
 			const oldData = this.getOldFile(key);
 			if (oldData)
 			{
-				if (oldData.modifiedTime != file.sourceStat.mtime || oldData.sourceSize != file.sourceStat.size)
+				const targetMissing = !file.targetPath.exists;
+				if (oldData.modifiedTime != file.sourceStat.mtime || oldData.sourceSize != file.sourceStat.size || targetMissing)
 				{
-					this.updatedFiles.push(file);
+					if (!this.updatedFiles.includes(file)) this.updatedFiles.push(file);
 					updatedFile = true;
 				}
 			}
-
-			this.deletedFiles.remove(file.targetPath.path);
 
 			// if we didn't update the file make sure we don't delete the file's attachments
 			// if we did update the file we don't need to worry, because the attachments will be recreated

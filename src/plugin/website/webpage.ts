@@ -524,6 +524,65 @@ export class Webpage extends Attachment
 			this.viewElement?.prepend(mathStyleEl);
 		}
 
+		// TikZJax provides TeX font @font-face rules either as a runtime
+		// <style id="tikzjax-fonts"> element or via its plugin stylesheet.
+		// Copy them into exported pages that contain TikZ figures so SVG text
+		// renders without relying on system-installed TeX fonts.
+		if (this.type != DocumentType.Attachment && this.viewElement?.querySelector(".tikzjax-figure, .block-language-tikz"))
+		{
+			let tikzFontCss = (document.getElementById("tikzjax-fonts") as HTMLStyleElement | null)?.textContent ?? "";
+			if (!tikzFontCss.includes("cmmi10"))
+			{
+				for (const sheet of Array.from(document.styleSheets))
+				{
+					try
+					{
+						const rules = Array.from(sheet.cssRules ?? []);
+						const css = rules.map(r => r.cssText).join("\n");
+						if (css.includes("font-family:cmmi10") && css.includes("@font-face"))
+						{
+							tikzFontCss = css;
+							break;
+						}
+					}
+					catch { }
+				}
+			}
+			if (!tikzFontCss.includes("cmmi10"))
+			{
+				for (const el of Array.from(document.querySelectorAll("style")))
+				{
+					const t = (el as HTMLStyleElement).textContent ?? "";
+					if (t.includes("font-family:cmmi10") && t.includes("@font-face"))
+					{
+						tikzFontCss = t;
+						break;
+					}
+				}
+			}
+			if (!tikzFontCss.includes("cmmi10"))
+			{
+				try
+				{
+					// @ts-ignore
+					const p = app.vault.configDir + "/plugins/tikzjax-next/styles.css";
+					// @ts-ignore
+					const t = await app.vault.adapter.read(p);
+					if (typeof t === "string" && t.includes("cmmi10") && t.includes("@font-face"))
+						tikzFontCss = t;
+				}
+				catch { }
+			}
+
+			if (tikzFontCss.includes("cmmi10"))
+			{
+				const styleEl = this.pageDocument.createElement("style");
+				styleEl.id = "tikzjax-fonts";
+				styleEl.textContent = tikzFontCss;
+				this.viewElement?.prepend(styleEl);
+			}
+		}
+
 		// inject outline
 		if (this.exportOptions.outlineOptions.enabled)
 		{
